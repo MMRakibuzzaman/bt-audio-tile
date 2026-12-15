@@ -48,5 +48,13 @@
                 android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="false" />
         </service>
+
+        <receiver
+            android:name=".GameModeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.btaudio.quicktile.ACTION_GAME_MODE" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
