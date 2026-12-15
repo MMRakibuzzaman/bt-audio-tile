@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        controller = BtAudioController(applicationContext)
+        controller = BtTileApp.getController(applicationContext)
         txtRootStatus = findViewById(R.id.txtRootStatus)
 
         findViewById<Button>(R.id.btnCheckRoot).setOnClickListener {

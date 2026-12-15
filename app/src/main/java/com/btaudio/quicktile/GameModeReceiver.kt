@@ -18,7 +18,7 @@ class GameModeReceiver : BroadcastReceiver() {
             ?: intent.getBooleanExtra("enabled", true)
 
         val pendingResult = goAsync()
-        val controller = BtAudioController(context.applicationContext)
+        val controller = BtTileApp.getController(context.applicationContext)
 
         CoroutineScope(Dispatchers.Main).launch {
             try {

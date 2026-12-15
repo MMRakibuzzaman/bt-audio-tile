@@ -1,9 +1,11 @@
 package com.btaudio.quicktile
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import com.google.android.material.color.DynamicColors
 import com.topjohnwu.superuser.Shell
+import com.btaudio.quicktile.root.BtAudioController
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 class BtTileApp : Application() {
@@ -19,8 +21,20 @@ class BtTileApp : Application() {
         Shell.enableVerboseLogging = BuildConfig.DEBUG
         Shell.setDefaultBuilder(
             Shell.Builder.create()
-                .setFlags(Shell.FLAG_MOUNT_MASTER)
                 .setTimeout(10)
         )
+    }
+
+    companion object {
+        @Volatile
+        private var sharedController: BtAudioController? = null
+
+        fun getController(context: Context): BtAudioController {
+            return sharedController ?: synchronized(this) {
+                sharedController ?: BtAudioController(context.applicationContext).also {
+                    sharedController = it
+                }
+            }
+        }
     }
 }

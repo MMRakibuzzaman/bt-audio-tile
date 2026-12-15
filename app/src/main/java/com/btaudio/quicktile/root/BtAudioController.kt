@@ -20,6 +20,8 @@ import com.topjohnwu.superuser.ipc.RootService
 import com.btaudio.quicktile.model.BtAudioState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
@@ -30,6 +32,7 @@ class BtAudioController(private val context: Context) {
     private var rootMessenger: Messenger? = null
     private var connectionDeferred: CompletableDeferred<Messenger?>? = null
     private var a2dpProxy: BluetoothA2dp? = null
+    private val connectMutex = Mutex()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<BtAudioState>>()
     private val nextRequestId = AtomicInteger(1)
 
@@ -161,22 +164,59 @@ class BtAudioController(private val context: Context) {
         }
     }
 
+    private var lastConnectError: String = ""
+
     suspend fun ensureConnected(): Boolean = withContext(Dispatchers.Main) {
-        val hasRoot = withContext(Dispatchers.IO) {
-            Shell.getShell().isRoot
+        connectMutex.withLock {
+            val currentMessenger = rootMessenger
+            if (currentMessenger != null && currentMessenger.binder.isBinderAlive) {
+                return@withLock true
+            }
+            rootMessenger = null
+
+            val hasRoot = withContext(Dispatchers.IO) {
+                val firstTry = try {
+                    Shell.getShell().isRoot
+                } catch (_: Exception) {
+                    false
+                }
+                if (firstTry) return@withContext true
+
+                try {
+                    Shell.getCachedShell()?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    Shell.getShell().isRoot
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (!hasRoot) {
+                lastConnectError = "su check failed. Grant root in Magisk/KernelSU or Force Stop app."
+                return@withLock false
+            }
+
+            val deferred = connectionDeferred ?: CompletableDeferred<Messenger?>().also {
+                connectionDeferred = it
+                val intent = Intent(context, BtRootService::class.java)
+                RootService.bind(intent, serviceConnection)
+            }
+
+            val bound = withTimeoutOrNull(6000L) { deferred.await() }
+            if (bound == null) {
+                connectionDeferred = null
+                try {
+                    RootService.unbind(serviceConnection)
+                } catch (_: Exception) {
+                }
+                lastConnectError = "Root granted, but RootService failed to bind. Force Stop app & retry."
+                return@withLock false
+            }
+
+            lastConnectError = ""
+            true
         }
-        if (!hasRoot) return@withContext false
-
-        if (rootMessenger != null) return@withContext true
-
-        val deferred = connectionDeferred ?: CompletableDeferred<Messenger?>().also {
-            connectionDeferred = it
-            val intent = Intent(context, BtRootService::class.java)
-            RootService.bind(intent, serviceConnection)
-        }
-
-        val bound = withTimeoutOrNull(4500L) { deferred.await() }
-        bound != null
     }
 
     suspend fun fetchState(): BtAudioState {
@@ -219,6 +259,7 @@ class BtAudioController(private val context: Context) {
     }
 
     suspend fun restartBluetooth(): BtAudioState {
+        a2dpProxy = null
         return sendCommand(BtRootService.CMD_RESTART_BT)
     }
 
@@ -237,15 +278,17 @@ class BtAudioController(private val context: Context) {
             activeAddress
         }
 
-        val connected = ensureConnected()
-        val messenger = rootMessenger
+        var connected = ensureConnected()
+        var messenger = rootMessenger
         if (!connected || messenger == null) {
             return BtAudioState(
                 rootGranted = false,
                 connected = activeDevice != null,
                 deviceName = activeName.ifBlank { "Root access needed" },
                 deviceAddress = activeAddress,
-                statusMessage = "Root access not granted. Allow su in Magisk / KernelSU."
+                statusMessage = lastConnectError.ifBlank {
+                    "Root access not granted. Allow su in Magisk / KernelSU."
+                }
             )
         }
 
@@ -267,13 +310,35 @@ class BtAudioController(private val context: Context) {
         try {
             messenger.send(msg)
         } catch (e: Exception) {
-            pendingRequests.remove(requestId)
-            return BtAudioState(
-                rootGranted = false,
-                connected = activeDevice != null,
-                deviceName = activeName.ifBlank { "No Audio Device" },
-                statusMessage = "Root IPC error: ${e.message}"
-            )
+            rootMessenger = null
+            connectionDeferred = null
+            connected = ensureConnected()
+            messenger = rootMessenger
+            if (connected && messenger != null) {
+                try {
+                    val retryMsg = Message.obtain(null, what, requestId, 0).apply {
+                        replyTo = replyMessenger
+                        data = Bundle(payload)
+                    }
+                    messenger.send(retryMsg)
+                } catch (e2: Exception) {
+                    pendingRequests.remove(requestId)
+                    return BtAudioState(
+                        rootGranted = true,
+                        connected = activeDevice != null,
+                        deviceName = activeName.ifBlank { "No Audio Device" },
+                        statusMessage = "Root IPC error: ${e2.message}"
+                    )
+                }
+            } else {
+                pendingRequests.remove(requestId)
+                return BtAudioState(
+                    rootGranted = false,
+                    connected = activeDevice != null,
+                    deviceName = activeName.ifBlank { "No Audio Device" },
+                    statusMessage = lastConnectError.ifBlank { "Root IPC error: ${e.message}" }
+                )
+            }
         }
 
         return withTimeoutOrNull(4500L) { deferred.await() }
@@ -287,19 +352,6 @@ class BtAudioController(private val context: Context) {
     }
 
     fun release() {
-        a2dpProxy?.let { proxy ->
-            try {
-                val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                manager?.adapter?.closeProfileProxy(BluetoothProfile.A2DP, proxy)
-            } catch (_: Exception) {
-            }
-        }
-        a2dpProxy = null
-        try {
-            RootService.unbind(serviceConnection)
-        } catch (_: Exception) {
-        }
-        rootMessenger = null
-        connectionDeferred = null
+        // Intentionally keep the pooled RootService & proxy alive for rapid Tasker/Tile triggers.
     }
 }

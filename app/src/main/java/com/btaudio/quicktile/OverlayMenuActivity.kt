@@ -41,7 +41,7 @@ class OverlayMenuActivity : AppCompatActivity() {
         setContentView(R.layout.activity_overlay_menu)
         configureBlurredDialogWindow()
 
-        controller = BtAudioController(applicationContext)
+        controller = BtTileApp.getController(applicationContext)
         bindViews()
         setupListeners()
         refreshState()

@@ -22,7 +22,7 @@ class BtQuickTileService : TileService() {
         super.onStartListening()
         val tile = qsTile ?: return
 
-        controller = BtAudioController(applicationContext)
+        controller = BtTileApp.getController(applicationContext)
         scope.launch {
             val state = controller?.fetchState() ?: BtAudioState()
             tile.state = if (state.connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
