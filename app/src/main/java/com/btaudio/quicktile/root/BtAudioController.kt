@@ -1,13 +1,18 @@
 package com.btaudio.quicktile.root
 
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.AttributionSource
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -15,6 +20,8 @@ import android.os.IInterface
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.Process
+import android.provider.Settings
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 import com.btaudio.quicktile.model.BtAudioState
@@ -27,6 +34,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+@SuppressLint("PrivateApi", "DiscouragedPrivateApi", "MissingPermission")
 class BtAudioController(private val context: Context) {
 
     private var rootMessenger: Messenger? = null
@@ -35,6 +43,16 @@ class BtAudioController(private val context: Context) {
     private val connectMutex = Mutex()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<BtAudioState>>()
     private val nextRequestId = AtomicInteger(1)
+    private var lastConnectError: String = ""
+
+    fun isPrivilegedModuleActive(): Boolean {
+        return try {
+            context.checkSelfPermission("android.permission.BLUETOOTH_PRIVILEGED") ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     private val replyMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
@@ -111,7 +129,6 @@ class BtAudioController(private val context: Context) {
     private fun extractA2dpBinder(proxy: BluetoothA2dp?): IBinder? {
         if (proxy == null) return null
 
-        // 1. Try BluetoothA2dp.getService() (Android 13-16)
         try {
             val m = proxy.javaClass.getDeclaredMethod("getService")
             m.isAccessible = true
@@ -119,10 +136,8 @@ class BtAudioController(private val context: Context) {
         } catch (_: Throwable) {
         }
 
-        // 2. Scan fields directly on BluetoothA2dp (e.g. mService)
         findBinderInObject(proxy)?.let { return it }
 
-        // 3. Scan 1 level deep into connector objects (e.g. mProfileConnector)
         for (field in proxy.javaClass.declaredFields) {
             try {
                 field.isAccessible = true
@@ -164,9 +179,279 @@ class BtAudioController(private val context: Context) {
         }
     }
 
-    private var lastConnectError: String = ""
+    private suspend fun ensureRootShell(): Boolean = withContext(Dispatchers.IO) {
+        val firstTry = try {
+            Shell.getShell().isRoot
+        } catch (_: Exception) {
+            false
+        }
+        if (firstTry) return@withContext true
+
+        try {
+            Shell.getCachedShell()?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            Shell.getShell().isRoot
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun runRootCmd(command: String): Boolean {
+        if (!ensureRootShell()) return false
+        return withContext(Dispatchers.IO) {
+            try {
+                Shell.cmd(command).exec().isSuccess
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun getProp(key: String): String {
+        return try {
+            val sp = Class.forName("android.os.SystemProperties")
+            val get = sp.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String)?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun invokeProxyMethod(
+        proxy: BluetoothA2dp,
+        methodName: String,
+        device: BluetoothDevice,
+        extraArg: Any? = null
+    ): Any? {
+        for (method in proxy.javaClass.methods.filter { it.name == methodName }) {
+            val params = method.parameterTypes
+            if (extraArg == null && params.size == 1 && params[0] == BluetoothDevice::class.java) {
+                try {
+                    method.isAccessible = true
+                    return method.invoke(proxy, device)
+                } catch (_: Throwable) {
+                }
+            } else if (extraArg != null && params.size == 2 && params[0] == BluetoothDevice::class.java) {
+                val p1 = params[1]
+                val matches = p1.isAssignableFrom(extraArg.javaClass) ||
+                    (p1 == Int::class.javaPrimitiveType && extraArg is Int)
+                if (matches) {
+                    try {
+                        method.isAccessible = true
+                        return method.invoke(proxy, device, extraArg)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun invokeBinderDirect(
+        binder: IBinder?,
+        methodName: String,
+        device: BluetoothDevice,
+        extraArg: Any? = null
+    ): Any? {
+        if (binder == null) return null
+        return try {
+            val a2dpStub = Class.forName("android.bluetooth.IBluetoothA2dp\$Stub")
+            val a2dp = a2dpStub.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return null
+            val attr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AttributionSource.Builder(Process.myUid())
+                    .setPackageName(context.packageName)
+                    .build()
+            } else {
+                null
+            }
+            for (method in a2dp.javaClass.methods.filter { it.name == methodName }) {
+                val params = method.parameterTypes
+                val args = mutableListOf<Any?>()
+                var usedExtra = extraArg == null
+                var ok = true
+                for (p in params) {
+                    when {
+                        p == BluetoothDevice::class.java -> args.add(device)
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && p == AttributionSource::class.java ->
+                            args.add(attr)
+                        !usedExtra && extraArg != null && (p.isAssignableFrom(extraArg.javaClass) ||
+                            (p == Int::class.javaPrimitiveType && extraArg is Int)) -> {
+                            args.add(extraArg)
+                            usedExtra = true
+                        }
+                        else -> {
+                            ok = false
+                            break
+                        }
+                    }
+                }
+                if (ok && usedExtra) {
+                    try {
+                        return method.invoke(a2dp, *args.toTypedArray())
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getCodecTypeCompat(config: BluetoothCodecConfig): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val extended = config.javaClass.methods.firstOrNull { it.name == "getExtendedCodecType" }
+                val extObj = extended?.invoke(config)
+                val getId = extObj?.javaClass?.methods?.firstOrNull { it.name == "getCodecId" }
+                val id = getId?.invoke(extObj) as? Long
+                if (id != null && id <= 5L) return id.toInt()
+            }
+            config.codecType
+        } catch (_: Exception) {
+            config.codecType
+        }
+    }
+
+    private fun buildCodecConfig(
+        codecType: Int,
+        sampleRate: Int,
+        bitsPerSample: Int,
+        channelMode: Int,
+        codecSpecific1: Long
+    ): BluetoothCodecConfig? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                BluetoothCodecConfig.Builder()
+                    .setCodecType(codecType)
+                    .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
+                    .setSampleRate(sampleRate)
+                    .setBitsPerSample(bitsPerSample)
+                    .setChannelMode(channelMode)
+                    .setCodecSpecific1(codecSpecific1)
+                    .build()
+            } else {
+                val ctor = BluetoothCodecConfig::class.java.getDeclaredConstructor(
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType,
+                    Long::class.javaPrimitiveType
+                )
+                ctor.isAccessible = true
+                ctor.newInstance(
+                    codecType,
+                    1000000,
+                    sampleRate,
+                    bitsPerSample,
+                    channelMode,
+                    codecSpecific1,
+                    0L,
+                    0L,
+                    0L
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun readDirectPrivilegedState(
+        proxy: BluetoothA2dp?,
+        statusMessage: String = ""
+    ): BtAudioState = withContext(Dispatchers.IO) {
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val btEnabled = manager?.adapter?.isEnabled ?: true
+        val rootOk = ensureRootShell()
+        val offloadDisabled = getProp("persist.bluetooth.a2dp_offload.disabled") == "true"
+        val monoEnabled = try {
+            Settings.System.getInt(context.contentResolver, "master_mono", 0) == 1
+        } catch (_: Throwable) {
+            false
+        }
+
+        val device = if (btEnabled) resolveClientActiveDevice(proxy) else null
+        if (proxy == null || device == null) {
+            return@withContext BtAudioState(
+                rootGranted = rootOk,
+                bluetoothEnabled = btEnabled,
+                connected = false,
+                deviceName = if (btEnabled) "No A2DP Headset Connected" else "Bluetooth Off",
+                a2dpOffloadDisabled = offloadDisabled,
+                monoAudioEnabled = monoEnabled,
+                statusMessage = statusMessage
+            )
+        }
+
+        val binder = extractA2dpBinder(proxy)
+        val deviceName = try {
+            device.name ?: device.address ?: "Bluetooth Audio"
+        } catch (_: Throwable) {
+            "Bluetooth Audio"
+        }
+
+        val codecStatus = invokeProxyMethod(proxy, "getCodecStatus", device)
+            ?: invokeBinderDirect(binder, "getCodecStatus", device)
+        val currentConfig = try {
+            codecStatus?.javaClass?.getMethod("getCodecConfig")?.invoke(codecStatus) as? BluetoothCodecConfig
+        } catch (_: Throwable) {
+            null
+        }
+        val selectableList = try {
+            @Suppress("UNCHECKED_CAST")
+            codecStatus?.javaClass?.getMethod("getCodecsSelectableCapabilities")?.invoke(codecStatus)
+                as? List<BluetoothCodecConfig> ?: emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        val optEnabled = (invokeProxyMethod(proxy, "isOptionalCodecsEnabled", device) as? Int)
+            ?: (invokeBinderDirect(binder, "isOptionalCodecsEnabled", device) as? Int)
+            ?: -1
+        val optSupported = (invokeProxyMethod(proxy, "isOptionalCodecsSupported", device) as? Int)
+            ?: (invokeBinderDirect(binder, "isOptionalCodecsSupported", device) as? Int)
+            ?: -1
+
+        val supportedCodecIds = selectableList
+            .mapNotNull { getCodecTypeCompat(it) }
+            .distinct()
+            .ifEmpty { listOf(BtAudioState.CODEC_SBC) }
+            .toIntArray()
+
+        val currentCodecType = currentConfig?.let { getCodecTypeCompat(it) } ?: BtAudioState.CODEC_SBC
+        val matchingSelectable = selectableList.firstOrNull { getCodecTypeCompat(it) == currentCodecType }
+
+        BtAudioState(
+            rootGranted = rootOk,
+            bluetoothEnabled = btEnabled,
+            connected = true,
+            deviceName = deviceName,
+            deviceAddress = try { device.address.orEmpty() } catch (_: Throwable) { "" },
+            a2dpOffloadDisabled = offloadDisabled,
+            hdAudioEnabled = optEnabled == 1,
+            hdAudioSupported = optSupported == 1 || supportedCodecIds.size > 1,
+            monoAudioEnabled = monoEnabled || (currentConfig?.channelMode == BtAudioState.CHANNEL_MONO),
+            codecType = currentCodecType,
+            sampleRate = currentConfig?.sampleRate ?: BtAudioState.SAMPLE_RATE_44100,
+            bitsPerSample = currentConfig?.bitsPerSample ?: BtAudioState.BITS_16,
+            channelMode = currentConfig?.channelMode ?: BtAudioState.CHANNEL_STEREO,
+            ldacQuality = currentConfig?.codecSpecific1 ?: BtAudioState.LDAC_ABR,
+            supportedCodecs = supportedCodecIds,
+            supportedSampleRatesMask = matchingSelectable?.sampleRate ?: 0,
+            supportedBitsMask = matchingSelectable?.bitsPerSample ?: 0,
+            statusMessage = statusMessage
+        )
+    }
 
     suspend fun ensureConnected(): Boolean = withContext(Dispatchers.Main) {
+        if (isPrivilegedModuleActive()) return@withContext true
+
         connectMutex.withLock {
             val currentMessenger = rootMessenger
             if (currentMessenger != null && currentMessenger.binder.isBinderAlive) {
@@ -174,24 +459,7 @@ class BtAudioController(private val context: Context) {
             }
             rootMessenger = null
 
-            val hasRoot = withContext(Dispatchers.IO) {
-                val firstTry = try {
-                    Shell.getShell().isRoot
-                } catch (_: Exception) {
-                    false
-                }
-                if (firstTry) return@withContext true
-
-                try {
-                    Shell.getCachedShell()?.close()
-                } catch (_: Exception) {
-                }
-                try {
-                    Shell.getShell().isRoot
-                } catch (_: Exception) {
-                    false
-                }
-            }
+            val hasRoot = ensureRootShell()
             if (!hasRoot) {
                 lastConnectError = "su check failed. Grant root in Magisk/KernelSU or Force Stop app."
                 return@withLock false
@@ -210,7 +478,7 @@ class BtAudioController(private val context: Context) {
                     RootService.unbind(serviceConnection)
                 } catch (_: Exception) {
                 }
-                lastConnectError = "Root granted, but RootService failed to bind. Force Stop app & retry."
+                lastConnectError = "RootService failed to bind. Flash BtAudioTile-Magisk.zip in Magisk/KernelSU to bypass RootService."
                 return@withLock false
             }
 
@@ -220,10 +488,27 @@ class BtAudioController(private val context: Context) {
     }
 
     suspend fun fetchState(): BtAudioState {
+        if (isPrivilegedModuleActive()) {
+            return readDirectPrivilegedState(obtainA2dpProxy())
+        }
         return sendCommand(BtRootService.CMD_GET_STATE)
     }
 
     suspend fun setOffloadDisabled(disabled: Boolean, restartBt: Boolean): BtAudioState {
+        if (isPrivilegedModuleActive()) {
+            val ok = runRootCmd("setprop persist.bluetooth.a2dp_offload.disabled ${if (disabled) "true" else "false"}")
+            if (restartBt && ok) {
+                a2dpProxy = null
+                runRootCmd("cmd bluetooth_manager disable && sleep 0.7 && cmd bluetooth_manager enable")
+            }
+            val msg = when {
+                !ok -> "Root needed to change A2DP offload property"
+                restartBt -> "A2DP offload updated & Bluetooth restarted"
+                else -> "Offload property saved (restart BT to apply)"
+            }
+            return readDirectPrivilegedState(obtainA2dpProxy(), msg)
+        }
+
         val args = Bundle().apply {
             putBoolean("value", disabled)
             putBoolean("restartBt", restartBt)
@@ -232,11 +517,50 @@ class BtAudioController(private val context: Context) {
     }
 
     suspend fun setHdAudio(enabled: Boolean): BtAudioState {
+        if (isPrivilegedModuleActive()) {
+            val proxy = obtainA2dpProxy()
+            val device = resolveClientActiveDevice(proxy)
+            if (proxy != null && device != null) {
+                withContext(Dispatchers.IO) {
+                    val binder = extractA2dpBinder(proxy)
+                    val value = if (enabled) 1 else 0
+                    val helper = if (enabled) "enableOptionalCodecs" else "disableOptionalCodecs"
+                    invokeProxyMethod(proxy, "setOptionalCodecsEnabled", device, value)
+                        ?: invokeBinderDirect(binder, "setOptionalCodecsEnabled", device, value)
+                    invokeProxyMethod(proxy, helper, device)
+                        ?: invokeBinderDirect(binder, helper, device)
+                }
+            }
+            return readDirectPrivilegedState(
+                proxy,
+                if (enabled) "HD audio enabled" else "HD audio disabled"
+            )
+        }
+
         val args = Bundle().apply { putBoolean("value", enabled) }
         return sendCommand(BtRootService.CMD_SET_HD_AUDIO, args)
     }
 
     suspend fun setMonoAudio(mono: Boolean): BtAudioState {
+        if (isPrivilegedModuleActive()) {
+            runRootCmd("settings put system master_mono ${if (mono) 1 else 0}")
+            val proxy = obtainA2dpProxy()
+            val current = readDirectPrivilegedState(proxy)
+            if (proxy != null && current.connected) {
+                setCodecConfig(
+                    codecType = current.codecType,
+                    sampleRate = current.sampleRate,
+                    bitsPerSample = current.bitsPerSample,
+                    channelMode = if (mono) BtAudioState.CHANNEL_MONO else BtAudioState.CHANNEL_STEREO,
+                    ldacQuality = current.ldacQuality
+                )
+            }
+            return readDirectPrivilegedState(
+                proxy,
+                if (mono) "Channel mode: Mono" else "Channel mode: Stereo"
+            )
+        }
+
         val args = Bundle().apply { putBoolean("value", mono) }
         return sendCommand(BtRootService.CMD_SET_MONO_AUDIO, args)
     }
@@ -248,6 +572,28 @@ class BtAudioController(private val context: Context) {
         channelMode: Int,
         ldacQuality: Long
     ): BtAudioState {
+        if (isPrivilegedModuleActive()) {
+            val proxy = obtainA2dpProxy()
+            val device = resolveClientActiveDevice(proxy)
+            if (proxy != null && device != null) {
+                val config = buildCodecConfig(
+                    codecType = codecType,
+                    sampleRate = sampleRate,
+                    bitsPerSample = bitsPerSample,
+                    channelMode = channelMode,
+                    codecSpecific1 = if (codecType == BtAudioState.CODEC_LDAC) ldacQuality else 0L
+                )
+                if (config != null) {
+                    withContext(Dispatchers.IO) {
+                        val binder = extractA2dpBinder(proxy)
+                        invokeProxyMethod(proxy, "setCodecConfigPreference", device, config)
+                            ?: invokeBinderDirect(binder, "setCodecConfigPreference", device, config)
+                    }
+                }
+            }
+            return readDirectPrivilegedState(proxy, "Applied ${BtAudioState.codecLabel(codecType)} config")
+        }
+
         val args = Bundle().apply {
             putInt("codecType", codecType)
             putInt("sampleRate", sampleRate)
@@ -260,6 +606,13 @@ class BtAudioController(private val context: Context) {
 
     suspend fun restartBluetooth(): BtAudioState {
         a2dpProxy = null
+        if (isPrivilegedModuleActive()) {
+            val ok = runRootCmd("cmd bluetooth_manager disable && sleep 0.7 && cmd bluetooth_manager enable")
+            return readDirectPrivilegedState(
+                obtainA2dpProxy(),
+                if (ok) "Bluetooth stack restarted" else "Root needed to restart Bluetooth"
+            )
+        }
         return sendCommand(BtRootService.CMD_RESTART_BT)
     }
 

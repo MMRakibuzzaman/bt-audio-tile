@@ -1,0 +1,6 @@
+id=btaudio_quicktile
+name=BT Audio Tile (Privileged)
+version=v1.0.0
+versionCode=1
+author=BT Audio Tile
+description=Installs BT Audio Tile in /system/priv-app with BLUETOOTH_PRIVILEGED so A2DP codec, HD audio, and Mono controls run directly without RootService IPC.

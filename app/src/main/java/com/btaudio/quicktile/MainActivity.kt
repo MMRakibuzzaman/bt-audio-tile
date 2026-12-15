@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.btaudio.quicktile.model.BtAudioState
 import com.btaudio.quicktile.root.BtAudioController
 import kotlinx.coroutines.launch
 
@@ -62,16 +63,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun verifyRootAndBluetooth() {
-        txtRootStatus.text = "Checking root shell & IBluetoothA2dp..."
+        txtRootStatus.text = "Checking privileges, root shell & Bluetooth A2DP..."
         lifecycleScope.launch {
             val state = controller.fetchState()
-            txtRootStatus.text = if (state.rootGranted) {
+            val privActive = controller.isPrivilegedModuleActive()
+            txtRootStatus.text = if (privActive || state.rootGranted) {
                 buildString {
-                    append("Root granted (UID 0). Device: ")
+                    append(
+                        if (privActive) {
+                            "Mode: Privileged Module (Direct A2DP)"
+                        } else {
+                            "Mode: Standard APK (RootService)"
+                        }
+                    )
+                    append("\nRoot su: ")
+                    append(if (state.rootGranted) "Granted" else "Not granted")
+                    append(" | Device: ")
                     append(state.deviceName)
                     if (state.connected) {
                         append(" [")
-                        append(com.btaudio.quicktile.model.BtAudioState.codecLabel(state.codecType))
+                        append(BtAudioState.codecLabel(state.codecType))
                         append("]")
                     }
                     if (state.statusMessage.isNotBlank()) {

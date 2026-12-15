@@ -26,8 +26,24 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
+      - name: Package Magisk / KernelSU Module ZIP
+        run: |
+          mkdir -p magisk-module/system/priv-app/BtAudioTile
+          mkdir -p magisk-module/META-INF/com/google/android
+          cp app/build/outputs/apk/debug/app-debug.apk magisk-module/system/priv-app/BtAudioTile/BtAudioTile.apk
+          curl -fsSL https://raw.githubusercontent.com/topjohnwu/Magisk/master/scripts/module_installer.sh -o magisk-module/META-INF/com/google/android/update-binary
+          chmod 755 magisk-module/META-INF/com/google/android/update-binary
+          mkdir -p app/build/outputs/magisk
+          (cd magisk-module && zip -r9 ../app/build/outputs/magisk/BtAudioTile-Magisk.zip .)
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: bt-audio-tile-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Magisk / KernelSU Module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bt-audio-tile-magisk-module
+          path: app/build/outputs/magisk/BtAudioTile-Magisk.zip

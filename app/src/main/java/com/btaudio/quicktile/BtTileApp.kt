@@ -21,6 +21,7 @@ class BtTileApp : Application() {
         Shell.enableVerboseLogging = BuildConfig.DEBUG
         Shell.setDefaultBuilder(
             Shell.Builder.create()
+                .setContext(this)
                 .setTimeout(10)
         )
     }
