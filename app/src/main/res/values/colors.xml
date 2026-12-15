@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="overlay_surface">#E61C251A</color>
+    <color name="circle_tile_inactive">#2B3328</color>
+    <color name="circle_tile_active">#A8D09B</color>
+    <color name="circle_icon_inactive">#E3EAE0</color>
+    <color name="circle_icon_active">#142112</color>
+    <color name="text_primary">#E8EFE5</color>
+    <color name="text_secondary">#A6B3A2</color>
+    <color name="accent_olive">#A8D09B</color>
+</resources>

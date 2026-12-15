@@ -1,0 +1,3 @@
+-keep class com.btaudio.quicktile.root.** { *; }
+-keep class android.bluetooth.** { *; }
+-dontwarn android.bluetooth.**
