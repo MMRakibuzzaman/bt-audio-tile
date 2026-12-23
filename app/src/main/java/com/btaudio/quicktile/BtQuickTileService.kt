@@ -3,8 +3,10 @@ package com.btaudio.quicktile
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.topjohnwu.superuser.Shell
 import com.btaudio.quicktile.model.BtAudioState
 import com.btaudio.quicktile.root.BtAudioController
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,35 @@ class BtQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        val ctrl = BtTileApp.getController(applicationContext)
+        val canDrawNow = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            Settings.canDrawOverlays(this)
+
+        if (canDrawNow) {
+            OverlayWindowService.toggle(applicationContext)
+            collapseShadeWithoutActivity()
+            return
+        }
+
+        scope.launch {
+            val granted = ctrl.ensureOverlayPermission()
+            if (granted) {
+                OverlayWindowService.toggle(applicationContext)
+                collapseShadeWithoutActivity()
+            } else {
+                launchFallbackActivity()
+            }
+        }
+    }
+
+    private fun collapseShadeWithoutActivity() {
+        try {
+            Shell.cmd("cmd statusbar collapse").submit()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchFallbackActivity() {
         val intent = Intent(this, OverlayMenuActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or

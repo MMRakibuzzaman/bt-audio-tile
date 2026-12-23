@@ -26,7 +26,6 @@ class OverlayMenuActivity : AppCompatActivity() {
     private lateinit var txtStatusBanner: TextView
 
     private lateinit var tileHdAudio: View
-    private lateinit var tileOffload: View
     private lateinit var tileMono: View
     private lateinit var tileRestartBt: View
 
@@ -69,13 +68,13 @@ class OverlayMenuActivity : AppCompatActivity() {
     private fun bindViews() {
         findViewById<View>(R.id.overlayBackdrop).setOnClickListener { finish() }
         findViewById<View>(R.id.overlayCard).setOnClickListener { /* consume inside taps */ }
+        findViewById<View>(R.id.btnCloseOverlay).setOnClickListener { finish() }
 
         txtDeviceTitle = findViewById(R.id.txtDeviceTitle)
         txtStreamSummary = findViewById(R.id.txtStreamSummary)
         txtStatusBanner = findViewById(R.id.txtStatusBanner)
 
         tileHdAudio = findViewById(R.id.tileHdAudio)
-        tileOffload = findViewById(R.id.tileOffload)
         tileMono = findViewById(R.id.tileMono)
         tileRestartBt = findViewById(R.id.tileRestartBt)
 
@@ -90,17 +89,6 @@ class OverlayMenuActivity : AppCompatActivity() {
         tileHdAudio.setOnClickListener {
             lifecycleScope.launch {
                 renderState(controller.setHdAudio(!currentState.hdAudioEnabled))
-            }
-        }
-
-        tileOffload.setOnClickListener {
-            lifecycleScope.launch {
-                renderState(
-                    controller.setOffloadDisabled(
-                        disabled = !currentState.a2dpOffloadDisabled,
-                        restartBt = false
-                    )
-                )
             }
         }
 
@@ -144,8 +132,6 @@ class OverlayMenuActivity : AppCompatActivity() {
 
         tileHdAudio.isSelected = state.hdAudioEnabled
         tileHdAudio.alpha = if (state.connected && state.hdAudioSupported) 1f else 0.45f
-
-        tileOffload.isSelected = state.a2dpOffloadDisabled
         tileMono.isSelected = state.monoAudioEnabled
 
         populateCodecs(state)

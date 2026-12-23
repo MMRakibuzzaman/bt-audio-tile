@@ -55,23 +55,6 @@ class BtRootService : RootService() {
 
                 when (msg.what) {
                     CMD_GET_STATE -> readCurrentState(binderFromClient, hintAddress, hintName)
-                    CMD_SET_OFFLOAD_DISABLED -> {
-                        val disabled = payload.getBoolean("value", false)
-                        setProp("persist.bluetooth.a2dp_offload.disabled", if (disabled) "true" else "false")
-                        if (payload.getBoolean("restartBt", false)) {
-                            restartBluetoothStack()
-                        }
-                        readCurrentState(
-                            binderFromClient,
-                            hintAddress,
-                            hintName,
-                            if (payload.getBoolean("restartBt", false)) {
-                                "A2DP offload updated & Bluetooth restarted"
-                            } else {
-                                "Offload property saved (restart BT to apply)"
-                            }
-                        )
-                    }
                     CMD_SET_HD_AUDIO -> {
                         val enabled = payload.getBoolean("value", true)
                         applyOptionalCodecs(binderFromClient, hintAddress, enabled)
@@ -259,7 +242,6 @@ class BtRootService : RootService() {
     ): BtAudioState {
         val adapter = getBluetoothAdapter()
         val btEnabled = adapter?.isEnabled ?: true
-        val offloadDisabled = getProp("persist.bluetooth.a2dp_offload.disabled") == "true"
         val monoEnabled = try {
             Settings.System.getInt(contentResolver, "master_mono", 0) == 1
         } catch (_: Throwable) {
@@ -286,7 +268,6 @@ class BtRootService : RootService() {
                     if (btEnabled) "No A2DP Headset Connected" else "Bluetooth Off"
                 },
                 deviceAddress = hintAddress,
-                a2dpOffloadDisabled = offloadDisabled,
                 monoAudioEnabled = monoEnabled,
                 statusMessage = statusMessage.ifBlank {
                     if (a2dp == null) "A2DP Binder unavailable" else ""
@@ -341,7 +322,6 @@ class BtRootService : RootService() {
             connected = true,
             deviceName = deviceName,
             deviceAddress = device.address ?: hintAddress,
-            a2dpOffloadDisabled = offloadDisabled,
             hdAudioEnabled = optEnabledInt == 1,
             hdAudioSupported = optSupportedInt == 1 || supportedCodecIds.size > 1,
             monoAudioEnabled = monoEnabled || (currentConfig?.channelMode == BtAudioState.CHANNEL_MONO),
@@ -484,20 +464,6 @@ class BtRootService : RootService() {
         runSuCommand("cmd bluetooth_manager enable")
     }
 
-    private fun getProp(key: String): String {
-        return try {
-            val sp = Class.forName("android.os.SystemProperties")
-            val get = sp.getMethod("get", String::class.java, String::class.java)
-            (get.invoke(null, key, "") as? String)?.trim().orEmpty()
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    private fun setProp(key: String, value: String) {
-        runSuCommand("setprop $key $value")
-    }
-
     private fun runSuCommand(command: String): String {
         return try {
             val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
@@ -511,7 +477,6 @@ class BtRootService : RootService() {
 
     companion object {
         const val CMD_GET_STATE = 1
-        const val CMD_SET_OFFLOAD_DISABLED = 2
         const val CMD_SET_HD_AUDIO = 3
         const val CMD_SET_MONO_AUDIO = 4
         const val CMD_SET_CODEC_CONFIG = 5

@@ -369,7 +369,6 @@ class BtAudioController(private val context: Context) {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val btEnabled = manager?.adapter?.isEnabled ?: true
         val rootOk = ensureRootShell()
-        val offloadDisabled = getProp("persist.bluetooth.a2dp_offload.disabled") == "true"
         val monoEnabled = try {
             Settings.System.getInt(context.contentResolver, "master_mono", 0) == 1
         } catch (_: Throwable) {
@@ -383,7 +382,6 @@ class BtAudioController(private val context: Context) {
                 bluetoothEnabled = btEnabled,
                 connected = false,
                 deviceName = if (btEnabled) "No A2DP Headset Connected" else "Bluetooth Off",
-                a2dpOffloadDisabled = offloadDisabled,
                 monoAudioEnabled = monoEnabled,
                 statusMessage = statusMessage
             )
@@ -433,7 +431,6 @@ class BtAudioController(private val context: Context) {
             connected = true,
             deviceName = deviceName,
             deviceAddress = try { device.address.orEmpty() } catch (_: Throwable) { "" },
-            a2dpOffloadDisabled = offloadDisabled,
             hdAudioEnabled = optEnabled == 1,
             hdAudioSupported = optSupported == 1 || supportedCodecIds.size > 1,
             monoAudioEnabled = monoEnabled || (currentConfig?.channelMode == BtAudioState.CHANNEL_MONO),
@@ -487,33 +484,19 @@ class BtAudioController(private val context: Context) {
         }
     }
 
+    suspend fun ensureOverlayPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+            return true
+        }
+        runRootCmd("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+        return Settings.canDrawOverlays(context)
+    }
+
     suspend fun fetchState(): BtAudioState {
         if (isPrivilegedModuleActive()) {
             return readDirectPrivilegedState(obtainA2dpProxy())
         }
         return sendCommand(BtRootService.CMD_GET_STATE)
-    }
-
-    suspend fun setOffloadDisabled(disabled: Boolean, restartBt: Boolean): BtAudioState {
-        if (isPrivilegedModuleActive()) {
-            val ok = runRootCmd("setprop persist.bluetooth.a2dp_offload.disabled ${if (disabled) "true" else "false"}")
-            if (restartBt && ok) {
-                a2dpProxy = null
-                runRootCmd("cmd bluetooth_manager disable && sleep 0.7 && cmd bluetooth_manager enable")
-            }
-            val msg = when {
-                !ok -> "Root needed to change A2DP offload property"
-                restartBt -> "A2DP offload updated & Bluetooth restarted"
-                else -> "Offload property saved (restart BT to apply)"
-            }
-            return readDirectPrivilegedState(obtainA2dpProxy(), msg)
-        }
-
-        val args = Bundle().apply {
-            putBoolean("value", disabled)
-            putBoolean("restartBt", restartBt)
-        }
-        return sendCommand(BtRootService.CMD_SET_OFFLOAD_DISABLED, args)
     }
 
     suspend fun setHdAudio(enabled: Boolean): BtAudioState {

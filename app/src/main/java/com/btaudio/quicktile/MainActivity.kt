@@ -45,9 +45,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnPreviewOverlay).setOnClickListener {
-            startActivity(Intent(this, OverlayMenuActivity::class.java))
+            lifecycleScope.launch {
+                val granted = controller.ensureOverlayPermission()
+                if (granted) {
+                    OverlayWindowService.toggle(applicationContext)
+                } else {
+                    startActivity(Intent(this@MainActivity, OverlayMenuActivity::class.java))
+                }
+            }
         }
 
+        lifecycleScope.launch {
+            controller.ensureOverlayPermission()
+        }
         ensureBluetoothPermission()
     }
 

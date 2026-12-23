@@ -8,7 +8,6 @@ data class BtAudioState(
     val connected: Boolean = false,
     val deviceName: String = "No Audio Device",
     val deviceAddress: String = "",
-    val a2dpOffloadDisabled: Boolean = false,
     val hdAudioEnabled: Boolean = false,
     val hdAudioSupported: Boolean = false,
     val monoAudioEnabled: Boolean = false,
@@ -29,7 +28,6 @@ data class BtAudioState(
         putBoolean("connected", connected)
         putString("deviceName", deviceName)
         putString("deviceAddress", deviceAddress)
-        putBoolean("a2dpOffloadDisabled", a2dpOffloadDisabled)
         putBoolean("hdAudioEnabled", hdAudioEnabled)
         putBoolean("hdAudioSupported", hdAudioSupported)
         putBoolean("monoAudioEnabled", monoAudioEnabled)
@@ -81,7 +79,6 @@ data class BtAudioState(
             connected = b.getBoolean("connected", false),
             deviceName = b.getString("deviceName", "No Audio Device"),
             deviceAddress = b.getString("deviceAddress", ""),
-            a2dpOffloadDisabled = b.getBoolean("a2dpOffloadDisabled", false),
             hdAudioEnabled = b.getBoolean("hdAudioEnabled", false),
             hdAudioSupported = b.getBoolean("hdAudioSupported", false),
             monoAudioEnabled = b.getBoolean("monoAudioEnabled", false),
