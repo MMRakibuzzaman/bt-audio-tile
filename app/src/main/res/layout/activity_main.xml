@@ -44,4 +44,22 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:text="Test Blurred Overlay" />
+
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchReconnectOnExit"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:checked="true"
+        android:text="Auto-reconnect earbuds on game exit"
+        android:textColor="@color/text_primary"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="Cycles only Media Audio (~1.5s) to prevent silent earbuds after switching from SBC Mono."
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp" />
 </LinearLayout>

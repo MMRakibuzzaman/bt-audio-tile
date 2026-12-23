@@ -111,6 +111,15 @@ class BtRootService : RootService() {
                         restartBluetoothStack()
                         readCurrentState(binderFromClient, hintAddress, hintName, "Bluetooth stack restarted")
                     }
+                    CMD_RECONNECT_A2DP -> {
+                        val ok = reconnectA2dpProfile(binderFromClient, hintAddress)
+                        readCurrentState(
+                            binderFromClient,
+                            hintAddress,
+                            hintName,
+                            if (ok) "Reconnected A2DP profile" else "A2DP reconnect unavailable"
+                        )
+                    }
                     else -> readCurrentState(binderFromClient, hintAddress, hintName)
                 }
             } catch (t: Throwable) {
@@ -465,6 +474,24 @@ class BtRootService : RootService() {
         }
     }
 
+    private fun reconnectA2dpProfile(binderFromClient: IBinder?, hintAddress: String): Boolean {
+        val a2dp = getIBluetoothA2dp(binderFromClient) ?: return false
+        val device = resolveActiveDevice(a2dp, hintAddress) ?: return false
+        val disconnected = invokeA2dpMethod(a2dp, "disconnect", device) as? Boolean ?: false
+        if (!disconnected) return false
+        try {
+            Thread.sleep(900)
+        } catch (_: InterruptedException) {
+        }
+        invokeA2dpMethod(a2dp, "connect", device)
+        try {
+            Thread.sleep(600)
+        } catch (_: InterruptedException) {
+        }
+        invokeA2dpMethod(a2dp, "setActiveDevice", device)
+        return true
+    }
+
     private fun restartBluetoothStack() {
         runSuCommand("cmd bluetooth_manager disable")
         Thread.sleep(650)
@@ -488,5 +515,6 @@ class BtRootService : RootService() {
         const val CMD_SET_MONO_AUDIO = 4
         const val CMD_SET_CODEC_CONFIG = 5
         const val CMD_RESTART_BT = 6
+        const val CMD_RECONNECT_A2DP = 7
     }
 }

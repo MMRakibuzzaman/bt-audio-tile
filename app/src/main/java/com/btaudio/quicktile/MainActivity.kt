@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.switchmaterial.SwitchMaterial
 import com.btaudio.quicktile.model.BtAudioState
 import com.btaudio.quicktile.root.BtAudioController
 import kotlinx.coroutines.launch
@@ -53,6 +54,12 @@ class MainActivity : AppCompatActivity() {
                     startActivity(Intent(this@MainActivity, OverlayMenuActivity::class.java))
                 }
             }
+        }
+
+        val switchReconnect = findViewById<SwitchMaterial>(R.id.switchReconnectOnExit)
+        switchReconnect.isChecked = controller.isReconnectOnExitEnabled()
+        switchReconnect.setOnCheckedChangeListener { _, isChecked ->
+            controller.setReconnectOnExitEnabled(isChecked)
         }
 
         lifecycleScope.launch {

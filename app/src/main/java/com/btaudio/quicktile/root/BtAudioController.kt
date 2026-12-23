@@ -88,6 +88,12 @@ class BtAudioController(private val context: Context) {
         return snap
     }
 
+    fun isReconnectOnExitEnabled(): Boolean = prefs.getBoolean("reconnect_on_exit", true)
+
+    fun setReconnectOnExitEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("reconnect_on_exit", enabled).apply()
+    }
+
     fun isPrivilegedModuleActive(): Boolean {
         return try {
             context.checkSelfPermission("android.permission.BLUETOOTH_PRIVILEGED") ==
@@ -602,8 +608,36 @@ class BtAudioController(private val context: Context) {
     }
 
     /**
-     * Applies or reverts Game Mode with a single A2DP codec reconfiguration
-     * (prevents overlapping AVDTP renegotiations that mute Bluetooth earbuds on exit).
+     * Cycles only the Bluetooth A2DP (Media Audio) profile so earbuds renegotiate
+     * HD + Stereo from a clean connection instead of muting on mid-stream codec switches.
+     */
+    suspend fun reconnectA2dp(): Boolean {
+        if (isPrivilegedModuleActive()) {
+            val proxy = obtainA2dpProxy() ?: return false
+            val device = resolveClientActiveDevice(proxy) ?: return false
+            return withContext(Dispatchers.IO) {
+                val binder = extractA2dpBinder(proxy)
+                val disconnected = (invokeProxyMethod(proxy, "disconnect", device) as? Boolean == true) ||
+                    (invokeBinderDirect(binder, "disconnect", device) as? Boolean == true)
+                if (!disconnected) return@withContext false
+
+                delay(900L)
+
+                val reconnected = (invokeProxyMethod(proxy, "connect", device) as? Boolean == true) ||
+                    (invokeBinderDirect(binder, "connect", device) as? Boolean == true)
+                delay(600L)
+                invokeProxyMethod(proxy, "setActiveDevice", device)
+                    ?: invokeBinderDirect(binder, "setActiveDevice", device)
+                reconnected
+            }
+        }
+        val state = sendCommand(BtRootService.CMD_RECONNECT_A2DP)
+        return state.statusMessage == "Reconnected A2DP profile"
+    }
+
+    /**
+     * Applies or reverts Game Mode. On exit, prefers a clean A2DP profile reconnect
+     * (when enabled) so TWS earbuds like Soundcore Life Dot 3i don't freeze silently.
      */
     suspend fun applyGameMode(enabled: Boolean): BtAudioState = commandMutex.withLock {
         if (enabled) {
@@ -629,11 +663,23 @@ class BtAudioController(private val context: Context) {
             // 1. Restore Stereo master_mono first (does not disturb the A2DP stream).
             setMonoAudio(mono = false, applyCodec = false)
             // 2. Give AudioFlinger / BT stack a brief pause when leaving the game.
-            delay(350L)
+            delay(300L)
 
+            // 3. Persist desired HD-audio flag in Bluetooth DatabaseManager without mid-stream renegotiation.
+            val restoreHd = saved?.hdAudioEnabled ?: true
+            setHdAudio(enabled = restoreHd, triggerSwitch = false)
+
+            // 4. Prefer cycling only the A2DP Media Audio profile for a clean HD + Stereo handshake.
+            if (isReconnectOnExitEnabled() && reconnectA2dp()) {
+                return@withLock if (isPrivilegedModuleActive()) {
+                    readDirectPrivilegedState(obtainA2dpProxy(), "Reconnected A2DP profile")
+                } else {
+                    fetchState()
+                }
+            }
+
+            // 5. Fallback: single mid-stream codec switch when reconnect is disabled or unavailable.
             if (saved != null && saved.codecType != BtAudioState.CODEC_SBC) {
-                // 3a. Update HD flag, then issue ONE reconfigure directly back to saved codec + Stereo.
-                setHdAudio(enabled = saved.hdAudioEnabled, triggerSwitch = false)
                 delay(100L)
                 setCodecConfig(
                     codecType = saved.codecType,
@@ -642,12 +688,9 @@ class BtAudioController(private val context: Context) {
                     channelMode = BtAudioState.CHANNEL_STEREO,
                     ldacQuality = saved.ldacQuality
                 )
-            } else if (saved == null || saved.hdAudioEnabled) {
-                // 3b. No saved non-SBC codec (e.g. process restarted mid-game): let A2DP pick HD cleanly once.
+            } else if (restoreHd) {
                 setHdAudio(enabled = true, triggerSwitch = true)
             } else {
-                // 3c. Headset was originally on SBC Stereo.
-                setHdAudio(enabled = false, triggerSwitch = false)
                 delay(100L)
                 setCodecConfig(
                     codecType = BtAudioState.CODEC_SBC,
