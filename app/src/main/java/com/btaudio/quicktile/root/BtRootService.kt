@@ -57,7 +57,8 @@ class BtRootService : RootService() {
                     CMD_GET_STATE -> readCurrentState(binderFromClient, hintAddress, hintName)
                     CMD_SET_HD_AUDIO -> {
                         val enabled = payload.getBoolean("value", true)
-                        applyOptionalCodecs(binderFromClient, hintAddress, enabled)
+                        val triggerSwitch = payload.getBoolean("triggerSwitch", true)
+                        applyOptionalCodecs(binderFromClient, hintAddress, enabled, triggerSwitch)
                         readCurrentState(
                             binderFromClient,
                             hintAddress,
@@ -67,13 +68,16 @@ class BtRootService : RootService() {
                     }
                     CMD_SET_MONO_AUDIO -> {
                         val mono = payload.getBoolean("value", false)
+                        val applyCodec = payload.getBoolean("applyCodec", true)
                         runSuCommand("settings put system master_mono ${if (mono) 1 else 0}")
-                        applyChannelModePreference(
-                            binderFromClient,
-                            hintAddress,
-                            hintName,
-                            if (mono) BtAudioState.CHANNEL_MONO else BtAudioState.CHANNEL_STEREO
-                        )
+                        if (applyCodec) {
+                            applyChannelModePreference(
+                                binderFromClient,
+                                hintAddress,
+                                hintName,
+                                if (mono) BtAudioState.CHANNEL_MONO else BtAudioState.CHANNEL_STEREO
+                            )
+                        }
                         readCurrentState(
                             binderFromClient,
                             hintAddress,
@@ -340,7 +344,8 @@ class BtRootService : RootService() {
     private fun applyOptionalCodecs(
         binderFromClient: IBinder?,
         hintAddress: String,
-        enable: Boolean
+        enable: Boolean,
+        triggerSwitch: Boolean = true
     ) {
         val a2dp = getIBluetoothA2dp(binderFromClient) ?: return
         val device = resolveActiveDevice(a2dp, hintAddress) ?: return
@@ -350,8 +355,10 @@ class BtRootService : RootService() {
             device,
             listOf(if (enable) 1 else 0)
         )
-        val helperName = if (enable) "enableOptionalCodecs" else "disableOptionalCodecs"
-        invokeA2dpMethod(a2dp, helperName, device)
+        if (triggerSwitch) {
+            val helperName = if (enable) "enableOptionalCodecs" else "disableOptionalCodecs"
+            invokeA2dpMethod(a2dp, helperName, device)
+        }
     }
 
     private fun applyChannelModePreference(

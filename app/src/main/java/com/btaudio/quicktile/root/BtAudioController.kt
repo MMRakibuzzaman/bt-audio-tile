@@ -27,6 +27,7 @@ import com.topjohnwu.superuser.ipc.RootService
 import com.btaudio.quicktile.model.BtAudioState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -41,9 +42,51 @@ class BtAudioController(private val context: Context) {
     private var connectionDeferred: CompletableDeferred<Messenger?>? = null
     private var a2dpProxy: BluetoothA2dp? = null
     private val connectMutex = Mutex()
+    private val commandMutex = Mutex()
     private val pendingRequests = ConcurrentHashMap<Int, CompletableDeferred<BtAudioState>>()
     private val nextRequestId = AtomicInteger(1)
     private var lastConnectError: String = ""
+    private val prefs by lazy {
+        context.getSharedPreferences("bt_audio_game_mode", Context.MODE_PRIVATE)
+    }
+
+    private data class SavedAudioSnapshot(
+        val hdAudioEnabled: Boolean,
+        val codecType: Int,
+        val sampleRate: Int,
+        val bitsPerSample: Int,
+        val channelMode: Int,
+        val ldacQuality: Long
+    )
+
+    private fun savePreGameSnapshot(state: BtAudioState) {
+        if (!state.connected) return
+        // Avoid overwriting the saved normal profile if Game Mode fires twice while active.
+        if (prefs.getBoolean("has_snapshot", false)) return
+        prefs.edit()
+            .putBoolean("has_snapshot", true)
+            .putBoolean("hd_enabled", state.hdAudioEnabled)
+            .putInt("codec_type", state.codecType)
+            .putInt("sample_rate", state.sampleRate)
+            .putInt("bits_per_sample", state.bitsPerSample)
+            .putInt("channel_mode", state.channelMode)
+            .putLong("ldac_quality", state.ldacQuality)
+            .apply()
+    }
+
+    private fun consumePreGameSnapshot(): SavedAudioSnapshot? {
+        if (!prefs.getBoolean("has_snapshot", false)) return null
+        val snap = SavedAudioSnapshot(
+            hdAudioEnabled = prefs.getBoolean("hd_enabled", true),
+            codecType = prefs.getInt("codec_type", BtAudioState.CODEC_AAC),
+            sampleRate = prefs.getInt("sample_rate", BtAudioState.SAMPLE_RATE_44100),
+            bitsPerSample = prefs.getInt("bits_per_sample", BtAudioState.BITS_16),
+            channelMode = prefs.getInt("channel_mode", BtAudioState.CHANNEL_STEREO),
+            ldacQuality = prefs.getLong("ldac_quality", BtAudioState.LDAC_ABR)
+        )
+        prefs.edit().remove("has_snapshot").apply()
+        return snap
+    }
 
     fun isPrivilegedModuleActive(): Boolean {
         return try {
@@ -499,7 +542,7 @@ class BtAudioController(private val context: Context) {
         return sendCommand(BtRootService.CMD_GET_STATE)
     }
 
-    suspend fun setHdAudio(enabled: Boolean): BtAudioState {
+    suspend fun setHdAudio(enabled: Boolean, triggerSwitch: Boolean = true): BtAudioState {
         if (isPrivilegedModuleActive()) {
             val proxy = obtainA2dpProxy()
             val device = resolveClientActiveDevice(proxy)
@@ -507,11 +550,13 @@ class BtAudioController(private val context: Context) {
                 withContext(Dispatchers.IO) {
                     val binder = extractA2dpBinder(proxy)
                     val value = if (enabled) 1 else 0
-                    val helper = if (enabled) "enableOptionalCodecs" else "disableOptionalCodecs"
                     invokeProxyMethod(proxy, "setOptionalCodecsEnabled", device, value)
                         ?: invokeBinderDirect(binder, "setOptionalCodecsEnabled", device, value)
-                    invokeProxyMethod(proxy, helper, device)
-                        ?: invokeBinderDirect(binder, helper, device)
+                    if (triggerSwitch) {
+                        val helper = if (enabled) "enableOptionalCodecs" else "disableOptionalCodecs"
+                        invokeProxyMethod(proxy, helper, device)
+                            ?: invokeBinderDirect(binder, helper, device)
+                    }
                 }
             }
             return readDirectPrivilegedState(
@@ -520,23 +565,28 @@ class BtAudioController(private val context: Context) {
             )
         }
 
-        val args = Bundle().apply { putBoolean("value", enabled) }
+        val args = Bundle().apply {
+            putBoolean("value", enabled)
+            putBoolean("triggerSwitch", triggerSwitch)
+        }
         return sendCommand(BtRootService.CMD_SET_HD_AUDIO, args)
     }
 
-    suspend fun setMonoAudio(mono: Boolean): BtAudioState {
+    suspend fun setMonoAudio(mono: Boolean, applyCodec: Boolean = true): BtAudioState {
         if (isPrivilegedModuleActive()) {
             runRootCmd("settings put system master_mono ${if (mono) 1 else 0}")
             val proxy = obtainA2dpProxy()
-            val current = readDirectPrivilegedState(proxy)
-            if (proxy != null && current.connected) {
-                setCodecConfig(
-                    codecType = current.codecType,
-                    sampleRate = current.sampleRate,
-                    bitsPerSample = current.bitsPerSample,
-                    channelMode = if (mono) BtAudioState.CHANNEL_MONO else BtAudioState.CHANNEL_STEREO,
-                    ldacQuality = current.ldacQuality
-                )
+            if (applyCodec) {
+                val current = readDirectPrivilegedState(proxy)
+                if (proxy != null && current.connected) {
+                    setCodecConfig(
+                        codecType = current.codecType,
+                        sampleRate = current.sampleRate,
+                        bitsPerSample = current.bitsPerSample,
+                        channelMode = if (mono) BtAudioState.CHANNEL_MONO else BtAudioState.CHANNEL_STEREO,
+                        ldacQuality = current.ldacQuality
+                    )
+                }
             }
             return readDirectPrivilegedState(
                 proxy,
@@ -544,8 +594,70 @@ class BtAudioController(private val context: Context) {
             )
         }
 
-        val args = Bundle().apply { putBoolean("value", mono) }
+        val args = Bundle().apply {
+            putBoolean("value", mono)
+            putBoolean("applyCodec", applyCodec)
+        }
         return sendCommand(BtRootService.CMD_SET_MONO_AUDIO, args)
+    }
+
+    /**
+     * Applies or reverts Game Mode with a single A2DP codec reconfiguration
+     * (prevents overlapping AVDTP renegotiations that mute Bluetooth earbuds on exit).
+     */
+    suspend fun applyGameMode(enabled: Boolean): BtAudioState = commandMutex.withLock {
+        if (enabled) {
+            val current = fetchState()
+            savePreGameSnapshot(current)
+
+            // 1. Toggle Android master_mono without triggering a separate A2DP renegotiation.
+            setMonoAudio(mono = true, applyCodec = false)
+            // 2. Persist HD-audio off flag without calling disableOptionalCodecs() separately.
+            setHdAudio(enabled = false, triggerSwitch = false)
+            delay(150L)
+            // 3. Perform ONE single codec reconfiguration to SBC Mono.
+            setCodecConfig(
+                codecType = BtAudioState.CODEC_SBC,
+                sampleRate = BtAudioState.SAMPLE_RATE_44100,
+                bitsPerSample = BtAudioState.BITS_16,
+                channelMode = BtAudioState.CHANNEL_MONO,
+                ldacQuality = BtAudioState.LDAC_ABR
+            )
+        } else {
+            val saved = consumePreGameSnapshot()
+
+            // 1. Restore Stereo master_mono first (does not disturb the A2DP stream).
+            setMonoAudio(mono = false, applyCodec = false)
+            // 2. Give AudioFlinger / BT stack a brief pause when leaving the game.
+            delay(350L)
+
+            if (saved != null && saved.codecType != BtAudioState.CODEC_SBC) {
+                // 3a. Update HD flag, then issue ONE reconfigure directly back to saved codec + Stereo.
+                setHdAudio(enabled = saved.hdAudioEnabled, triggerSwitch = false)
+                delay(100L)
+                setCodecConfig(
+                    codecType = saved.codecType,
+                    sampleRate = saved.sampleRate,
+                    bitsPerSample = saved.bitsPerSample,
+                    channelMode = BtAudioState.CHANNEL_STEREO,
+                    ldacQuality = saved.ldacQuality
+                )
+            } else if (saved == null || saved.hdAudioEnabled) {
+                // 3b. No saved non-SBC codec (e.g. process restarted mid-game): let A2DP pick HD cleanly once.
+                setHdAudio(enabled = true, triggerSwitch = true)
+            } else {
+                // 3c. Headset was originally on SBC Stereo.
+                setHdAudio(enabled = false, triggerSwitch = false)
+                delay(100L)
+                setCodecConfig(
+                    codecType = BtAudioState.CODEC_SBC,
+                    sampleRate = BtAudioState.SAMPLE_RATE_44100,
+                    bitsPerSample = BtAudioState.BITS_16,
+                    channelMode = BtAudioState.CHANNEL_STEREO,
+                    ldacQuality = BtAudioState.LDAC_ABR
+                )
+            }
+        }
     }
 
     suspend fun setCodecConfig(

@@ -22,20 +22,7 @@ class GameModeReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                if (enabled) {
-                    controller.setHdAudio(false)
-                    controller.setCodecConfig(
-                        codecType = BtAudioState.CODEC_SBC,
-                        sampleRate = BtAudioState.SAMPLE_RATE_44100,
-                        bitsPerSample = BtAudioState.BITS_16,
-                        channelMode = BtAudioState.CHANNEL_MONO,
-                        ldacQuality = BtAudioState.LDAC_ABR
-                    )
-                    controller.setMonoAudio(true)
-                } else {
-                    controller.setMonoAudio(false)
-                    controller.setHdAudio(true)
-                }
+                controller.applyGameMode(enabled)
             } finally {
                 controller.release()
                 pendingResult.finish()
