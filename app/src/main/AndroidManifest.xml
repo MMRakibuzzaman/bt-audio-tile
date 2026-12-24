@@ -68,6 +68,8 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.btaudio.quicktile.ACTION_GAME_MODE" />
+                <action android:name="com.btaudio.quicktile.ACTION_SET_MONO" />
+                <action android:name="com.btaudio.quicktile.ACTION_SET_SBC" />
             </intent-filter>
         </receiver>
     </application>

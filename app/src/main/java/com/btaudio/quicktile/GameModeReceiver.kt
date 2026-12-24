@@ -12,7 +12,12 @@ import kotlinx.coroutines.launch
 class GameModeReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != "${context.packageName}.ACTION_GAME_MODE") return
+        val action = intent.action ?: return
+        val pkg = context.packageName
+        if (action != "$pkg.ACTION_GAME_MODE" &&
+            action != "$pkg.ACTION_SET_MONO" &&
+            action != "$pkg.ACTION_SET_SBC"
+        ) return
 
         val enabled = intent.getStringExtra("enabled")?.lowercase()?.toBooleanStrictOrNull()
             ?: intent.getBooleanExtra("enabled", true)
@@ -22,7 +27,26 @@ class GameModeReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.Main).launch {
             try {
-                controller.applyGameMode(enabled)
+                when (action) {
+                    "$pkg.ACTION_SET_MONO" -> controller.setA2dpChannelMono(enabled)
+                    "$pkg.ACTION_SET_SBC" -> controller.setSbcMode(enabled)
+                    "$pkg.ACTION_GAME_MODE" -> {
+                        if (enabled) {
+                            controller.setHdAudio(false)
+                            controller.setMonoAudio(true)
+                            controller.setCodecConfig(
+                                codecType = BtAudioState.CODEC_SBC,
+                                sampleRate = BtAudioState.SAMPLE_RATE_44100,
+                                bitsPerSample = BtAudioState.BITS_16,
+                                channelMode = BtAudioState.CHANNEL_MONO,
+                                ldacQuality = BtAudioState.LDAC_ABR
+                            )
+                        } else {
+                            controller.setMonoAudio(false)
+                            controller.setHdAudio(true)
+                        }
+                    }
+                }
             } finally {
                 controller.release()
                 pendingResult.finish()
