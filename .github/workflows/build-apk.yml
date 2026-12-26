@@ -1,9 +1,13 @@
-name: Build Debug APK
+name: Build and Release Magisk Module
 
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,7 +27,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
+      - name: Build APK for module packaging
         run: gradle assembleDebug --no-daemon
 
       - name: Package Magisk / KernelSU Module ZIP
@@ -36,14 +40,24 @@ jobs:
           mkdir -p app/build/outputs/magisk
           (cd magisk-module && zip -r9 ../app/build/outputs/magisk/BtAudioTile-Magisk.zip .)
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: bt-audio-tile-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-
       - name: Upload Magisk / KernelSU Module artifact
         uses: actions/upload-artifact@v4
         with:
           name: bt-audio-tile-magisk-module
           path: app/build/outputs/magisk/BtAudioTile-Magisk.zip
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'Latest Release' }}
+          make_latest: true
+          files: |
+            app/build/outputs/magisk/BtAudioTile-Magisk.zip
+            tasker/Game_Mode_BT_Audio.prf.xml
+          body: |
+            ## Downloads
+            - **`BtAudioTile-Magisk.zip`** — Privileged KernelSU Next / Magisk / APatch module (mounts **BT Audio Tile** in `/system/priv-app` with `BLUETOOTH_PRIVILEGED`).
+            - **`Game_Mode_BT_Audio.prf.xml`** — Optional Tasker profile for automatic Game Mode switching (SBC Stereo + 60s silence watchdog + ViPER4Android restart + Bluetooth reset on exit).
+
+            See `README.md` for installation and Tasker import instructions.

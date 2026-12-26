@@ -1,0 +1,59 @@
+<TaskerData sr="" dvi="1" tv="6.7.9">
+	<Profile sr="prof6" ve="2">
+		<cdate>1798276698445</cdate>
+		<clp>true</clp>
+		<edate>1798285695428</edate>
+		<flags>8</flags>
+		<id>6</id>
+		<mid0>4</mid0>
+		<mid1>5</mid1>
+		<nme>Game Mode BT Audio</nme>
+		<App sr="con0" ve="2">
+			<cls0>com.epicgames.unreal.GameActivity</cls0>
+			<cls1>com.kurogame.wutheringwaves.global.KuroSplashActivity</cls1>
+			<flags>2</flags>
+			<label0>Silver Palace</label0>
+			<label1>Wuthering Waves</label1>
+			<pkg0>com.elementagames.silverpalace.google</pkg0>
+			<pkg1>com.kurogame.wutheringwaves.global</pkg1>
+		</App>
+	</Profile>
+	<Task sr="task4">
+		<cdate>1735171200000</cdate>
+		<edate>1798285418744</edate>
+		<id>4</id>
+		<nme>Game Mode On</nme>
+		<pri>100</pri>
+		<Action sr="act0" ve="7">
+			<code>123</code>
+			<Str sr="arg0" ve="3">setsid sh -c 'LOCK=/data/local/tmp/bt_game_watch.pid; [ -f "$LOCK" ] &amp;&amp; kill "$(cat "$LOCK" 2&gt;/dev/null)" 2&gt;/dev/null; echo $$ &gt; "$LOCK"; END=$(( $(date +%s) + 60 )); P=0; if dumpsys media_session 2&gt;/dev/null | grep -q "state=PLAYING(3)"; then P=1; input keyevent 127; fi; sleep 2; i=0; CUR=""; while [ -z "$CUR" ] &amp;&amp; [ "$i" -lt 6 ]; do CUR=$(dumpsys bluetooth_manager 2&gt;/dev/null | sed -n "/Profile: A2dpService/,/Profile: /p" | grep "mCodecConfig:" | head -n1); [ -n "$CUR" ] &amp;&amp; break; sleep 1; i=$((i+1)); done; RAN=1; case "$CUR" in *codecName:SBC*STEREO*) RAN=0;; *codecName:SBC*) am broadcast -a com.btaudio.quicktile.ACTION_SET_MONO -p com.btaudio.quicktile --ez enabled false; sleep 2;; *STEREO*) am broadcast -a com.btaudio.quicktile.ACTION_SET_SBC -p com.btaudio.quicktile --ez enabled true; sleep 2;; "") RAN=0;; *) am broadcast -a com.btaudio.quicktile.ACTION_SET_MONO -p com.btaudio.quicktile --ez enabled false; sleep 1; am broadcast -a com.btaudio.quicktile.ACTION_SET_SBC -p com.btaudio.quicktile --ez enabled true; sleep 2;; esac; if [ "$RAN" = 1 ]; then VPKG=$(pm list packages | grep -i viper | head -n1 | cut -d: -f2); if [ -n "$VPKG" ]; then SVC=$(dumpsys package "$VPKG" 2&gt;/dev/null | grep -oE "$VPKG/[^ ]*[Vv][Ii][Pp][Ee][Rr][^ ]*Service" | head -n1); killall "$VPKG" 2&gt;/dev/null; sleep 1; [ -n "$SVC" ] &amp;&amp; { am start-foreground-service -n "$SVC" 2&gt;/dev/null || am startservice -n "$SVC" 2&gt;/dev/null; }; fi; sleep 1; fi; [ "$P" = 1 ] &amp;&amp; input keyevent 126; MISS=0; SIL=0; while [ "$(date +%s)" -lt "$END" ]; do sleep 1; FG=$(dumpsys window 2&gt;/dev/null | grep mCurrentFocus); case "$FG" in *com.elementagames.silverpalace.google*|*com.kurogame.wutheringwaves.global*|*com.google.android.gms*|*com.google.android.play.games*|*com.android.permissioncontroller*) MISS=0;; *) MISS=$((MISS+1)); if [ "$MISS" -ge 5 ]; then rm -f "$LOCK"; exit 0; fi; continue;; esac; A2DP=$(dumpsys bluetooth_manager 2&gt;/dev/null | sed -n "/Profile: A2dpService/,/Profile: /p"); if ! echo "$A2DP" | grep -q "state=Connected"; then SIL=0; continue; fi; ACT=$(echo "$A2DP" | sed -n "/(Active)/,/StateMachine:/p"); [ -z "$ACT" ] &amp;&amp; ACT="$A2DP"; if echo "$ACT" | grep -q "mIsPlaying: false" &amp;&amp; dumpsys audio 2&gt;/dev/null | grep "AudioPlaybackConfiguration" | grep -q "state:started"; then SIL=$((SIL+1)); if [ "$SIL" -ge 2 ]; then SIL=0; P=0; if dumpsys media_session 2&gt;/dev/null | grep -q "state=PLAYING(3)"; then P=1; input keyevent 127; fi; CUR=$(echo "$ACT" | grep "mCodecConfig:" | head -n1); case "$CUR" in *codecName:SBC*) am broadcast -a com.btaudio.quicktile.ACTION_SET_MONO -p com.btaudio.quicktile --ez enabled true; sleep 2; am broadcast -a com.btaudio.quicktile.ACTION_SET_MONO -p com.btaudio.quicktile --ez enabled false; sleep 2;; *) am broadcast -a com.btaudio.quicktile.ACTION_SET_SBC -p com.btaudio.quicktile --ez enabled true; sleep 2;; esac; VPKG=$(pm list packages | grep -i viper | head -n1 | cut -d: -f2); if [ -n "$VPKG" ]; then SVC=$(dumpsys package "$VPKG" 2&gt;/dev/null | grep -oE "$VPKG/[^ ]*[Vv][Ii][Pp][Ee][Rr][^ ]*Service" | head -n1); killall "$VPKG" 2&gt;/dev/null; sleep 1; [ -n "$SVC" ] &amp;&amp; { am start-foreground-service -n "$SVC" 2&gt;/dev/null || am startservice -n "$SVC" 2&gt;/dev/null; }; fi; sleep 1; [ "$P" = 1 ] &amp;&amp; input keyevent 126; sleep 6; fi; else SIL=0; fi; done; rm -f "$LOCK"' &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;</Str>
+			<Int sr="arg1" val="10"/>
+			<Int sr="arg2" val="1"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Str sr="arg5" ve="3"/>
+			<Int sr="arg6" val="1"/>
+			<Int sr="arg7" val="0"/>
+			<Int sr="arg8" val="0"/>
+		</Action>
+	</Task>
+	<Task sr="task5">
+		<cdate>1735171200000</cdate>
+		<edate>1798285695428</edate>
+		<id>5</id>
+		<nme>Game Mode Off + BT Reset</nme>
+		<pri>100</pri>
+		<Action sr="act0" ve="7">
+			<code>123</code>
+			<Str sr="arg0" ve="3">setsid sh -c 'FG=$(dumpsys window 2&gt;/dev/null | grep mCurrentFocus); case "$FG" in *com.google.android.gms*|*com.google.android.play.games*|*com.android.permissioncontroller*|*com.elementagames.silverpalace.google*|*com.kurogame.wutheringwaves.global*) exit 0;; esac; [ -f /data/local/tmp/bt_game_watch.pid ] &amp;&amp; kill "$(cat /data/local/tmp/bt_game_watch.pid 2&gt;/dev/null)" 2&gt;/dev/null; rm -f /data/local/tmp/bt_game_watch.pid; settings put system master_mono 0; am broadcast -a com.btaudio.quicktile.ACTION_GAME_MODE -p com.btaudio.quicktile --ez enabled false; sleep 0.5; cmd bluetooth_manager disable; sleep 1; cmd bluetooth_manager enable; i=0; while ! dumpsys bluetooth_manager 2&gt;/dev/null | sed -n "/Profile: A2dpService/,/Profile: /p" | grep -q "state=Connected" &amp;&amp; [ "$i" -lt 30 ]; do sleep 0.5; i=$((i+1)); done; sleep 0.5; killall com.llsl.viper4android 2&gt;/dev/null; sleep 0.5; am start-foreground-service -n com.llsl.viper4android/.service.ViperService 2&gt;/dev/null || am startservice -n com.llsl.viper4android/.service.ViperService 2&gt;/dev/null; sleep 0.5; input keyevent 126' &lt;/dev/null &gt;/dev/null 2&gt;&amp;1 &amp;</Str>
+			<Int sr="arg1" val="10"/>
+			<Int sr="arg2" val="1"/>
+			<Str sr="arg3" ve="3"/>
+			<Str sr="arg4" ve="3"/>
+			<Str sr="arg5" ve="3"/>
+			<Int sr="arg6" val="1"/>
+			<Int sr="arg7" val="0"/>
+			<Int sr="arg8" val="0"/>
+		</Action>
+	</Task>
+</TaskerData>
